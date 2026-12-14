@@ -1,57 +1,91 @@
 import streamlit as st
 import akshare as ak
 import pandas as pd
+import time
 
-st.set_page_config(page_title="热点龙头扫描", layout="wide")
-st.title("🔥 热点板块 & 启动期个股扫描")
-st.caption("当前数据源：同花顺。交易时段建议使用此源，避开东方财富限流。")
+st.set_page_config(page_title="热点板块扫描", layout="wide")
+st.title("🔥 热点板块扫描 (双源自动切换版)")
 
+# ================= 核心逻辑：多数据源自动降级 =================
 @st.cache_data(ttl=300)
-def get_sector_flow_ths():
+def get_sector_data():
+    """按优先级获取板块数据：东财 -> 同花顺"""
+    
+    # 1. 优先尝试：东方财富 (最新接口)
     try:
-        # 使用同花顺的行业资金流接口
-        df = ak.stock_fund_flow_industry(symbol="即时")
-        return df
-    except Exception as e:
-        st.error(f"🚨 获取同花顺数据失败，具体报错：{e}")
-        return pd.DataFrame()
+        df = ak.stock_fund_flow_sector_rank_em(sector_type="行业资金流")
+        if df is not None and not df.empty:
+            return df, "东方财富 (实时)"
+    except Exception:
+        pass 
+        
+    # 2. 备用尝试：同花顺 (带有 _ths 后缀的正确接口)
+    try:
+        df = ak.stock_fund_flow_industry_ths(symbol="即时")
+        if df is not None and not df.empty:
+            return df, "同花顺 (备用)"
+    except Exception:
+        pass
+        
+    # 3. 极限备用：东方财富 (老版本接口兼容)
+    try:
+        df = ak.stock_sector_fund_flow_rank(indicator="今日", sector_type="行业资金流")
+        if df is not None and not df.empty:
+            return df, "东方财富 (老接口)"
+    except Exception:
+        pass
 
+    return pd.DataFrame(), "所有数据源获取失败"
+
+def standardize_data(df, source_name):
+    if df.empty:
+        return df
+        
+    rename_map = {}
+    if "东财" in source_name:
+        rename_map = {"名称": "板块名称", "今日涨跌幅": "涨跌幅", "主力净流入-净额": "主力净流入", "主力净流入最大股": "领涨股"}
+    elif "同花顺" in source_name:
+        rename_map = {"行业": "板块名称", "行业-涨跌幅": "涨跌幅", "净额": "主力净流入", "领涨股": "领涨股"}
+        
+    for k, v in rename_map.items():
+        if k in df.columns:
+            df = df.rename(columns={k: v})
+            
+    if "主力净流入" in df.columns:
+        df["主力净流入"] = pd.to_numeric(df["主力净流入"], errors="coerce")
+    if "涨跌幅" in df.columns:
+        df["涨跌幅"] = pd.to_numeric(df["涨跌幅"], errors="coerce")
+        
+    return df
+
+# ================= 界面展示 =================
 with st.sidebar:
     st.header("参数设置")
     if st.button("🔄 强制刷新数据"):
         st.cache_data.clear()
         st.rerun()
-    st.caption("提示：同花顺接口相对稳定，若依然无数据请稍后再试。")
 
 st.header("📊 行业板块资金流排名")
 
-df_flow = get_sector_flow_ths()
+with st.spinner("正在连接行情服务器，自动寻找最优数据源..."):
+    df_raw, source_used = get_sector_data()
 
-if df_flow.empty:
-    st.warning("数据获取中，请稍后刷新...")
+if df_raw.empty:
+    st.error(f"🚨 {source_used}。交易高峰期服务器压力大，请稍后再试。")
 else:
-    # 同花顺接口的列名适配（通常包含：行业、行业-涨跌幅、净额、领涨股）
-    # 我们按“净额”从大到小排序，取前20名
-    # 注意：同花顺的“净额”单位可能是元，也可能是万元，看具体返回
-    try:
-        # 尝试将“净额”转为数字排序
-        df_flow['净额'] = pd.to_numeric(df_flow['净额'], errors='coerce')
-        df_show = df_flow.sort_values("净额", ascending=False).head(20).copy()
-        
-        # 展示数据
-        st.dataframe(
-            df_show[["行业", "行业-涨跌幅", "净额", "领涨股", "领涨股-涨跌幅"]],
-            use_container_width=True, 
-            hide_index=True
-        )
-        
-        # 板块内个股（同花顺的行业成分股接口不太稳定，第一版先展示板块整体）
-        st.info("💡 提示：由于同花顺免费接口限制，当前版本优先展示行业资金流排名。你可以在东方财富不拥挤的时间段（如下午收盘后）切换回东方财富源查看具体的个股筛选。")
-        
-    except KeyError as e:
-        st.error(f"数据列名不匹配，可能同花顺接口又变了。报错：{e}")
-        st.write("当前获取到的数据列名：", df_flow.columns.tolist())
-        st.dataframe(df_flow.head(10))
+    if "东财" in source_used:
+        st.success(f"✅ 当前使用数据源：**{source_used}**")
+    else:
+        st.warning(f"⚠️ 东方财富被限流，已自动切换至：**{source_used}**")
+    
+    df_show = standardize_data(df_raw, source_used)
+    
+    if "主力净流入" in df_show.columns:
+        df_show = df_show.sort_values("主力净流入", ascending=False).head(20).copy()
+        display_cols = ["板块名称", "涨跌幅", "主力净流入", "领涨股"]
+        display_cols = [c for c in display_cols if c in df_show.columns]
+        st.dataframe(df_show[display_cols], use_container_width=True, hide_index=True)
+    else:
+        st.dataframe(df_show.head(20), use_container_width=True)
 
 st.divider()
-st.caption("⚠️ 本工具仅辅助识别资金流向，不构成投资建议。")
