@@ -2,83 +2,101 @@ import streamlit as st
 import akshare as ak
 import pandas as pd
 import plotly.graph_objects as go
-import numpy as np
 
 st.set_page_config(page_title="主力雷达工作台", layout="wide", initial_sidebar_state="collapsed")
 
 # ================= 注入高级暗黑 CSS =================
 st.markdown("""
 <style>
-    /* 全局暗黑背景 */
     .stApp { background-color: #0e1117; color: #fafafa; }
-    /* 隐藏顶部多余留白 */
-    .block-container { padding-top: 2rem; padding-bottom: 2rem; }
-    /* 标签页样式 */
+    .block-container { padding-top: 1rem; padding-bottom: 2rem; }
     .stTabs [data-baseweb="tab-list"] { gap: 10px; }
-    .stTabs [data-baseweb="tab"] {
-        background-color: #1e232d; border-radius: 8px; padding: 8px 16px; color: #a0aab8;
-    }
-    .stTabs [aria-selected="true"] {
-        background-color: #2b3545 !important; color: #4facfe !important; font-weight: bold; border-left: 3px solid #4facfe;
-    }
-    /* 卡片通用样式 */
-    .metric-card {
-        background-color: #161a23; border-radius: 12px; padding: 15px;
-        border: 1px solid #2b3545; margin-bottom: 15px;
-    }
+    .stTabs [data-baseweb="tab"] { background-color: #1e232d; border-radius: 8px; padding: 8px 16px; color: #a0aab8; }
+    .stTabs [aria-selected="true"] { background-color: #2b3545 !important; color: #4facfe !important; font-weight: bold; border-left: 3px solid #4facfe; }
+    .metric-card { background-color: #161a23; border-radius: 12px; padding: 15px; border: 1px solid #2b3545; margin-bottom: 15px; }
     .metric-title { font-size: 14px; color: #8b98a9; margin-bottom: 5px; }
     .metric-value { font-size: 24px; font-weight: bold; }
     .text-red { color: #ff4b4b !important; }
     .text-green { color: #00e676 !important; }
     .text-blue { color: #4facfe !important; }
-    
-    /* 选股卡片样式 */
-    .stock-card {
-        background: linear-gradient(145deg, #1e232d, #161a23);
-        border-radius: 10px; padding: 15px; margin-bottom: 10px;
-        border-left: 4px solid #ff4b4b;
-    }
+    .stock-card { background: linear-gradient(145deg, #1e232d, #161a23); border-radius: 10px; padding: 15px; margin-bottom: 10px; border-left: 4px solid #ff4b4b; }
     .stock-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
     .stock-name { font-size: 18px; font-weight: bold; color: #fff; }
     .stock-tag { font-size: 12px; background-color: #2b3545; padding: 2px 6px; border-radius: 4px; color: #a0aab8; margin-left: 8px;}
     .stock-pct { font-size: 20px; font-weight: bold; }
     .stock-detail { font-size: 13px; color: #8b98a9; margin-top: 8px; display: flex; justify-content: space-between;}
-    /* 进度条 */
     .progress-bg { background-color: #2b3545; border-radius: 5px; height: 6px; width: 100%; margin-top: 8px; overflow: hidden;}
     .progress-bar { background-color: #4facfe; height: 100%; border-radius: 5px;}
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown("<h2 style='text-align: center; color: #4facfe; margin-bottom: 20px;'>📡 智能主力雷达</h2>", unsafe_allow_html=True)
+st.markdown("<h2 style='text-align: center; color: #4facfe; margin-bottom: 10px;'>📡 智能主力雷达</h2>", unsafe_allow_html=True)
 
-# ================= 数据接口 =================
+# ================= 数据接口：大盘与情绪（新浪源） =================
 @st.cache_data(ttl=300)
 def get_market_sentiment():
-    """获取大盘情绪、涨跌家数"""
     try:
-        df = ak.stock_zh_a_spot_em()
-        # 剔除ST和停牌
+        df = ak.stock_zh_a_spot() # 新浪全市场行情
         df = df[~df["名称"].str.contains("ST|退", na=False)]
         up_count = len(df[df["涨跌幅"] > 0])
         down_count = len(df[df["涨跌幅"] < 0])
         total = up_count + down_count
-        up_ratio = up_count / total if total > 0 else 0
-        # 简单温度模型：涨家数占比 * 100
-        temp = round(up_ratio * 100, 1)
+        temp = round((up_count / total) * 100, 1) if total > 0 else 0
         
-        # 获取上证指数
         idx = ak.stock_zh_index_spot_sina()
         sh = idx[idx["代码"] == "sh000001"].iloc[0]
         
         return {
-            "temp": temp, 
-            "up": up_count, 
-            "down": down_count, 
-            "sh_price": sh["最新价"], 
-            "sh_pct": sh["涨跌幅"]
-        }, df
+            "temp": temp, "up": up_count, "down": down_count, 
+            "sh_price": sh["最新价"], "sh_pct": sh["涨跌幅"]
+        }
     except Exception:
-        return None, pd.DataFrame()
+        return None
+
+# ================= 数据接口：行业与个股（绝对闭环） =================
+@st.cache_data(ttl=300)
+def get_global_system_data():
+    """全局唯一主源：东财优先，备选同花顺"""
+    try:
+        df = ak.stock_fund_flow_sector_rank_em(sector_type="行业资金流")
+        if df is not None and not df.empty:
+            return df, "em"
+    except Exception:
+        pass
+    
+    try:
+        df = ak.stock_fund_flow_industry_ths(symbol="即时")
+        if df is not None and not df.empty:
+            return df, "ths"
+    except Exception:
+        pass
+    
+    return pd.DataFrame(), "none"
+
+@st.cache_data(ttl=300)
+def get_stocks_in_sector(sector_name, source):
+    """根据主源获取成分股"""
+    try:
+        if source == "em":
+            df = ak.stock_board_industry_cons_em(symbol=sector_name)
+            return df["代码"].tolist() if "代码" in df.columns else []
+        elif source == "ths":
+            df = ak.stock_board_industry_cons_ths(symbol=sector_name)
+            code_col = "代码" if "代码" in df.columns else "股票代码"
+            if code_col in df.columns:
+                # 清洗 sh600000 -> 600000，保证能和行情接口匹配
+                return df[code_col].astype(str).str[-6:].tolist()
+    except Exception:
+        pass
+    return []
+
+@st.cache_data(ttl=300)
+def get_realtime_spot_em():
+    """获取行情（东财，匹配代码）"""
+    try:
+        return ak.stock_zh_a_spot_em()
+    except Exception:
+        return pd.DataFrame()
 
 @st.cache_data(ttl=300)
 def get_stock_hist(symbol):
@@ -99,22 +117,20 @@ def plot_dark_kline(df, title):
     ))
     df["MA20"] = df["收盘"].rolling(20).mean()
     fig.add_trace(go.Scatter(x=df["日期"], y=df["MA20"], mode='lines', name='MA20', line=dict(color='#feca57', width=1.5)))
-    
     fig.update_layout(
-        title=dict(text=title, font=dict(color="#fafafa")),
-        template="plotly_dark",
+        title=dict(text=title, font=dict(color="#fafafa")), template="plotly_dark",
         paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)',
-        height=400, xaxis_rangeslider_visible=False,
-        margin=dict(l=10, r=10, t=40, b=10)
+        height=400, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=40, b=10)
     )
     return fig
 
 # ================= 主体逻辑 =================
 with st.spinner("雷达扫描中..."):
-    sentiment, df_spot = get_market_sentiment()
+    sentiment = get_market_sentiment()
+    df_flow, current_source = get_global_system_data()
 
-if sentiment and not df_spot.empty:
-    # ---------- 顶部大盘情绪面板 ----------
+# 1. 渲染大盘情绪
+if sentiment:
     st.markdown(f"""
     <div class="metric-card">
         <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -136,58 +152,94 @@ if sentiment and not df_spot.empty:
         </div>
     </div>
     """, unsafe_allow_html=True)
+else:
+    st.warning("大盘情绪数据获取失败。")
 
-    tab1, tab2 = st.tabs(["🎯 今日战机 (选股)", "📊 个股透视"])
+# 2. 渲染核心行业与个股
+if df_flow.empty:
+    st.error("🚨 行业资金流接口全部失效，请稍后重试。")
+else:
+    # 顶部提示当前数据源
+    if current_source == "em":
+        st.success("✅ 行业与个股数据源：【东方财富】 (绝对闭环)")
+    else:
+        st.warning("⚠️ 东方财富限流，已全局切换至：【同花顺】 (绝对闭环)")
 
-    # ---------- 模块1：选股卡片化 ----------
+    # 整理行业数据
+    rename_map = {"名称": "板块名称", "今日涨跌幅": "涨跌幅", "主力净流入-净额": "主力净流入", "主力净流入最大股": "领涨股"} if current_source == "em" else {"行业": "板块名称", "行业-涨跌幅": "涨跌幅", "净额": "主力净流入", "领涨股": "领涨股"}
+    df_sector = df_flow.rename(columns=rename_map)
+    if "主力净流入" in df_sector.columns: 
+        df_sector["主力净流入"] = pd.to_numeric(df_sector["主力净流入"], errors="coerce")
+    df_sector = df_sector.sort_values("主力净流入", ascending=False).head(20)
+
+    tab1, tab2 = st.tabs(["🎯 行业雷达与选股", "📊 个股K线透视"])
+
     with tab1:
-        st.markdown("<div class='metric-title'>🔥 启动期高爆发候选池 (量比>1.5 / 涨幅2-7%)</div>", unsafe_allow_html=True)
+        st.markdown("<div class='metric-title'>🔥 行业资金流排名 Top 10</div>", unsafe_allow_html=True)
         
-        # 过滤逻辑
-        mask = pd.Series(True, index=df_spot.index)
-        if "量比" in df_spot.columns: mask &= pd.to_numeric(df_spot["量比"], errors="coerce") > 1.5
-        if "涨跌幅" in df_spot.columns: 
-            pct = pd.to_numeric(df_spot["涨跌幅"], errors="coerce")
-            mask &= (pct >= 2.0) & (pct <= 7.0)
-        if "换手率" in df_spot.columns: mask &= pd.to_numeric(df_spot["换手率"], errors="coerce").between(3, 15)
-        mask &= ~df_spot["名称"].str.contains("ST", na=False)
+        # 行业展示表 (紧凑一点)
+        st.dataframe(df_sector[["板块名称", "涨跌幅", "主力净流入", "领涨股"]].head(10), use_container_width=True, hide_index=True)
         
-        targets = df_spot[mask].sort_values("量比", ascending=False).head(10) # 只取前10名展示，防卡顿
+        st.divider()
         
-        if targets.empty:
-            st.info("当前市场暂无完全符合爆发条件的标的。")
-        else:
-            # 保存到 session_state 供详情页使用
-            st.session_state["targets"] = targets
-            
-            # 用 HTML 渲染炫酷卡片
-            for i, (_, row) in enumerate(targets.iterrows()):
-                color = "text-red" if row["涨跌幅"] > 0 else "text-green"
-                # 计算一个虚拟的进度条（根据量比大小，最大设为5倍）
-                bar_width = min(float(row["量比"]) / 5.0 * 100, 100)
+        # 选股交互
+        selected_sector = st.selectbox("👇 **点击下拉框，选择上方的热点行业进行选股**", df_sector["板块名称"].tolist())
+        
+        if selected_sector:
+            with st.spinner(f"正在从【{selected_sector}】中筛选启动个股..."):
+                codes = get_stocks_in_sector(selected_sector, current_source)
+                df_spot = get_realtime_spot_em()
                 
-                st.markdown(f"""
-                <div class="stock-card">
-                    <div class="stock-header">
-                        <div>
-                            <span class="stock-name">{row['名称']}</span>
-                            <span class="stock-tag">{row['代码']}</span>
-                            <span class="stock-tag" style="color:#feca57;">六维评分 80</span>
-                        </div>
-                        <div class="stock-pct {color}">+{row['涨跌幅']}%</div>
-                    </div>
-                    <div class="stock-detail">
-                        <span>量比 <strong style="color:#4facfe;">{row['量比']}</strong></span>
-                        <span>换手 <strong style="color:#4facfe;">{row['换手率']}%</strong></span>
-                        <span>今主力 <strong class="text-red">+1.2亿</strong></span>
-                    </div>
-                    <div class="progress-bg">
-                        <div class="progress-bar" style="width: {bar_width}%;"></div>
-                    </div>
-                </div>
-                """, unsafe_allow_html=True)
+                if not codes or df_spot.empty:
+                    st.info("未能获取该板块成分股或实时行情。")
+                else:
+                    # 严格基于选中的行业代码匹配
+                    df_match = df_spot[df_spot["代码"].isin(codes)].copy()
+                    
+                    if df_match.empty:
+                        st.info("代码匹配为空，可能接口短暂延迟。")
+                    else:
+                        # 过滤逻辑
+                        mask = pd.Series(True, index=df_match.index)
+                        if "量比" in df_match.columns: mask &= pd.to_numeric(df_match["量比"], errors="coerce") > 1.5
+                        if "涨跌幅" in df_match.columns: 
+                            pct = pd.to_numeric(df_match["涨跌幅"], errors="coerce")
+                            mask &= (pct >= 2.0) & (pct <= 7.0)
+                        if "换手率" in df_match.columns: mask &= pd.to_numeric(df_match["换手率"], errors="coerce").between(3, 15)
+                        mask &= ~df_match["名称"].str.contains("ST", na=False)
+                        
+                        targets = df_match[mask].sort_values("量比", ascending=False).head(10)
+                        
+                        if targets.empty:
+                            st.info(f"【{selected_sector}】板块内今日暂无完全符合“放量启动”条件的个股。")
+                        else:
+                            st.session_state["targets"] = targets
+                            
+                            # 渲染卡片
+                            for i, (_, row) in enumerate(targets.iterrows()):
+                                color = "text-red" if row["涨跌幅"] > 0 else "text-green"
+                                bar_width = min(float(row["量比"]) / 5.0 * 100, 100)
+                                
+                                st.markdown(f"""
+                                <div class="stock-card">
+                                    <div class="stock-header">
+                                        <div>
+                                            <span class="stock-name">{row['名称']}</span>
+                                            <span class="stock-tag">{row['代码']}</span>
+                                            <span class="stock-tag" style="color:#4facfe;">{selected_sector}</span>
+                                        </div>
+                                        <div class="stock-pct {color}">+{row['涨跌幅']}%</div>
+                                    </div>
+                                    <div class="stock-detail">
+                                        <span>量比 <strong style="color:#4facfe;">{row['量比']}</strong></span>
+                                        <span>换手 <strong style="color:#4facfe;">{row['换手率']}%</strong></span>
+                                    </div>
+                                    <div class="progress-bg">
+                                        <div class="progress-bar" style="width: {bar_width}%;"></div>
+                                    </div>
+                                </div>
+                                """, unsafe_allow_html=True)
 
-    # ---------- 模块2：个股透视 ----------
     with tab2:
         if "targets" in st.session_state and not st.session_state["targets"].empty:
             targets = st.session_state["targets"]
@@ -199,6 +251,4 @@ if sentiment and not df_spot.empty:
                 fig = plot_dark_kline(df_hist, f"{selected_name} K线图")
                 if fig: st.plotly_chart(fig, use_container_width=True)
         else:
-            st.info("请先在上方标签页查看选股结果。")
-else:
-    st.error("🚨 数据接口获取失败，可能被限流。请点击右侧菜单重启应用。")
+            st.info("请先在【行业雷达与选股】中筛选出个股。")
