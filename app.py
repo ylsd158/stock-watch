@@ -1,78 +1,57 @@
 import streamlit as st
 import akshare as ak
 import pandas as pd
-from datetime import datetime, timedelta
 
 st.set_page_config(page_title="热点龙头扫描", layout="wide")
 st.title("🔥 热点板块 & 启动期个股扫描")
+st.caption("当前数据源：同花顺。交易时段建议使用此源，避开东方财富限流。")
 
-@st.cache_data(ttl=600) # 缓存时间延长到10分钟，减少请求
-def get_sector_flow(indicator="今日", sector_type="行业资金流"):
+@st.cache_data(ttl=300)
+def get_sector_flow_ths():
     try:
-        return ak.stock_fund_flow_sector_rank_em(indicator=indicator, sector_type=sector_type)
+        # 使用同花顺的行业资金流接口
+        df = ak.stock_fund_flow_industry(symbol="即时")
+        return df
     except Exception as e:
-        st.error(f"🚨 东方财富限流，请等待15分钟后再试。具体报错：{e}")
-        return pd.DataFrame()
-
-@st.cache_data(ttl=600)
-def get_sector_stocks(sector_name):
-    try:
-        return ak.stock_fund_flow_sector_summary_em(symbol=sector_name, indicator="今日")
-    except Exception as e:
-        st.error(f"🚨 获取个股失败：{e}")
+        st.error(f"🚨 获取同花顺数据失败，具体报错：{e}")
         return pd.DataFrame()
 
 with st.sidebar:
     st.header("参数设置")
-    sector_type = st.selectbox("板块类型", ["行业资金流", "概念资金流"])
-    indicator = st.selectbox("资金流周期", ["今日", "5日", "10日"])
-    st.caption("提示：东方财富接口有严格限流，请勿频繁刷新。")
+    if st.button("🔄 强制刷新数据"):
+        st.cache_data.clear()
+        st.rerun()
+    st.caption("提示：同花顺接口相对稳定，若依然无数据请稍后再试。")
 
-st.header("📊 热点板块排名")
-df_flow = get_sector_flow(indicator, sector_type)
+st.header("📊 行业板块资金流排名")
 
-selected_sector = None
+df_flow = get_sector_flow_ths()
+
 if df_flow.empty:
-    st.warning("等待数据或接口限流中...")
+    st.warning("数据获取中，请稍后刷新...")
 else:
-    df_show = df_flow.sort_values("主力净流入-净额", ascending=False).head(20).copy()
-    df_show["位置"] = df_show["今日涨跌幅"].apply(lambda x: "⚠️" if x > 5 else "")
-    
-    st.dataframe(
-        df_show[["名称", "今日涨跌幅", "主力净流入-净额", "主力净流入最大股", "位置"]],
-        use_container_width=True, hide_index=True
-    )
-    selected_sector = st.selectbox("选择板块查看个股", df_show["名称"].tolist())
-
-st.header("🎯 板块内启动期个股（资金流选股）")
-if selected_sector:
-    df_stocks = get_sector_stocks(selected_sector)
-    
-    if df_stocks.empty:
-        st.info(f"暂无 {selected_sector} 的个股数据，请稍后重试")
-    else:
-        # 寻找主力净流入列
-        amt_col = None
-        for c in df_stocks.columns:
-            if "主力净流入" in c and "净额" in c:
-                amt_col = c
-                break
-                
-        if amt_col:
-            # 简单过滤：只留资金净流入为正的
-            df_filtered = df_stocks[pd.to_numeric(df_stocks[amt_col], errors="coerce") > 0].copy()
-            df_filtered = df_filtered.sort_values(amt_col, ascending=False)
-            
-            show_cols = ["代码", "名称", "今日涨跌幅", amt_col]
-            show_cols = [c for c in show_cols if c in df_filtered.columns]
-            
-            st.dataframe(
-                df_filtered[show_cols].head(30),
-                use_container_width=True, hide_index=True
-            )
-            st.caption(f"共筛出 {len(df_filtered)} 只资金净流入的个股，展示前30。")
-        else:
-            st.warning("未识别到资金净额列")
+    # 同花顺接口的列名适配（通常包含：行业、行业-涨跌幅、净额、领涨股）
+    # 我们按“净额”从大到小排序，取前20名
+    # 注意：同花顺的“净额”单位可能是元，也可能是万元，看具体返回
+    try:
+        # 尝试将“净额”转为数字排序
+        df_flow['净额'] = pd.to_numeric(df_flow['净额'], errors='coerce')
+        df_show = df_flow.sort_values("净额", ascending=False).head(20).copy()
+        
+        # 展示数据
+        st.dataframe(
+            df_show[["行业", "行业-涨跌幅", "净额", "领涨股", "领涨股-涨跌幅"]],
+            use_container_width=True, 
+            hide_index=True
+        )
+        
+        # 板块内个股（同花顺的行业成分股接口不太稳定，第一版先展示板块整体）
+        st.info("💡 提示：由于同花顺免费接口限制，当前版本优先展示行业资金流排名。你可以在东方财富不拥挤的时间段（如下午收盘后）切换回东方财富源查看具体的个股筛选。")
+        
+    except KeyError as e:
+        st.error(f"数据列名不匹配，可能同花顺接口又变了。报错：{e}")
+        st.write("当前获取到的数据列名：", df_flow.columns.tolist())
+        st.dataframe(df_flow.head(10))
 
 st.divider()
-st.caption("⚠️ 本工具仅辅助识别资金流向，数据来自AkShare免费接口。")
+st.caption("⚠️ 本工具仅辅助识别资金流向，不构成投资建议。")
