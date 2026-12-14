@@ -55,6 +55,7 @@ df_flow = get_sector_flow(indicator, sector_type)
 df_zt = get_zt_pool()
 df_spot = get_spot()
 
+selected_sector = None
 if df_flow.empty:
     st.warning("板块数据暂未获取到，请稍后刷新")
 else:
@@ -103,8 +104,7 @@ else:
     )
 
     selected_sector = st.selectbox("选择板块查看个股", df_show["名称"].tolist())
-else:
-    selected_sector = None
+
 
 st.header("🎯 板块内启动期个股（非涨停追高）")
 
