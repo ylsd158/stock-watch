@@ -5,20 +5,19 @@ import plotly.graph_objects as go
 
 st.set_page_config(page_title="主力雷达工作台", layout="wide", initial_sidebar_state="collapsed")
 
-# ================= 注入终极黑化 CSS =================
+# ================= 终极黑化 CSS =================
 st.markdown("""
 <style>
-    /* 全局强制黑化 */
     .stApp { background-color: #0e1117; color: #fafafa; }
-    header { visibility: hidden; } /* 隐藏顶部白条 */
+    header { visibility: hidden; }
     .block-container { padding-top: 1rem; padding-bottom: 2rem; max-width: 95%; }
     
-    /* 标签页深色化 */
+    /* Tabs深色化 */
     .stTabs [data-baseweb="tab-list"] { gap: 10px; }
     .stTabs [data-baseweb="tab"] { background-color: #1e232d; border-radius: 8px; padding: 8px 16px; color: #8b98a9; }
     .stTabs [aria-selected="true"] { background-color: #2b3545 !important; color: #4facfe !important; font-weight: bold; border-left: 3px solid #4facfe; }
     
-    /* 卡片样式 */
+    /* 顶部情绪卡片 */
     .metric-card { background-color: #161a23; border-radius: 12px; padding: 15px; border: 1px solid #2b3545; margin-bottom: 15px; }
     .metric-title { font-size: 14px; color: #8b98a9; margin-bottom: 5px; }
     .metric-value { font-size: 24px; font-weight: bold; }
@@ -26,21 +25,18 @@ st.markdown("""
     .text-green { color: #00e676 !important; }
     .text-blue { color: #4facfe !important; }
     
-    /* 选股卡片 */
-    .stock-card { background: linear-gradient(145deg, #1e232d, #161a23); border-radius: 10px; padding: 15px; margin-bottom: 10px; border-left: 4px solid #ff4b4b; }
-    .stock-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-    .stock-name { font-size: 18px; font-weight: bold; color: #fff; }
-    .stock-tag { font-size: 12px; background-color: #2b3545; padding: 2px 6px; border-radius: 4px; color: #8b98a9; margin-left: 8px;}
-    .stock-pct { font-size: 20px; font-weight: bold; }
-    .stock-detail { font-size: 13px; color: #8b98a9; margin-top: 8px; display: flex; justify-content: space-between;}
+    /* 行业与个股通用卡片 */
+    .data-card { background: linear-gradient(145deg, #1e232d, #161a23); border-radius: 10px; padding: 12px 15px; margin-bottom: 8px; border-left: 4px solid #ff4b4b; }
+    .data-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
+    .data-name { font-size: 16px; font-weight: bold; color: #fff; }
+    .data-tag { font-size: 12px; background-color: #2b3545; padding: 2px 6px; border-radius: 4px; color: #8b98a9; margin-left: 8px;}
+    .data-pct { font-size: 16px; font-weight: bold; }
+    .data-detail { font-size: 13px; color: #8b98a9; display: flex; justify-content: space-between;}
     .progress-bg { background-color: #2b3545; border-radius: 5px; height: 6px; width: 100%; margin-top: 8px; overflow: hidden;}
     .progress-bar { background-color: #4facfe; height: 100%; border-radius: 5px;}
 
-    /* 强行扒掉 Streamlit 组件的白底皮 */
+    /* 下拉框黑化 */
     .stSelectbox div[data-baseweb="select"] > div { background-color: #1e232d !important; color: #fafafa !important; border: 1px solid #2b3545 !important; }
-    div[data-testid="stDataFrame"] { background-color: #161a23 !important; }
-    .stAlert { background-color: #1e232d !important; color: #fafafa !important; border: 1px solid #2b3545 !important; }
-    .stAlert p { color: #fafafa !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -57,12 +53,17 @@ def get_market_sentiment():
         total = up_count + down_count
         temp = round((up_count / total) * 100, 1) if total > 0 else 0
         
-        sh_price, sh_pct = 0, 0
+        sh_price, sh_pct = "-", "-"
         try:
-            idx = ak.stock_zh_index_spot_sina()
-            sh = idx[idx["代码"] == "sh000001"].iloc[0]
+            idx = ak.stock_zh_index_spot_em()
+            sh = idx[idx["代码"] == "000001"].iloc[0]
             sh_price, sh_pct = sh["最新价"], sh["涨跌幅"]
-        except: pass
+        except:
+            try:
+                idx = ak.stock_zh_index_spot_sina()
+                sh = idx[idx["代码"] == "sh000001"].iloc[0]
+                sh_price, sh_pct = sh["最新价"], sh["涨跌幅"]
+            except: pass
         
         return {"temp": temp, "up": up_count, "down": down_count, "sh_price": sh_price, "sh_pct": sh_pct}
     except Exception:
@@ -106,7 +107,6 @@ def get_stock_hist(symbol):
         return df
     except Exception: return pd.DataFrame()
 
-# ================= 绘图函数 (暗黑风) =================
 def plot_dark_kline(df, title):
     if df.empty: return None
     fig = go.Figure()
@@ -121,36 +121,58 @@ with st.spinner("雷达扫描中..."):
     sentiment = get_market_sentiment()
     df_flow, current_source = get_global_system_data()
 
+# 顶部大盘情绪面板
 if sentiment:
+    try:
+        sh_p = float(sentiment['sh_price'])
+        sh_pct_val = float(sentiment['sh_pct'])
+        sh_color = "text-red" if sh_pct_val > 0 else "text-green"
+        sh_str = f"{sh_p:.2f} ({sh_pct_val:.2f}%)"
+    except:
+        sh_color = "text-blue"
+        sh_str = f"{sentiment['sh_price']} ({sentiment['sh_pct']})"
+
     st.markdown(f"""
     <div class="metric-card">
         <div style="display: flex; justify-content: space-between; align-items: center;">
             <div><div class="metric-title">大盘温度</div><div class="metric-value text-blue">{sentiment['temp']} <span style="font-size:14px;color:#8b98a9;">发酵中</span></div></div>
             <div><div class="metric-title">涨跌家数</div><div class="metric-value"><span class="text-red">{sentiment['up']}</span> <span style="color:#8b98a9;">/</span> <span class="text-green">{sentiment['down']}</span></div></div>
-            <div><div class="metric-title">上证指数</div><div class="metric-value {'text-red' if sentiment['sh_pct'] > 0 else 'text-green'}">{sentiment['sh_price']} ({sentiment['sh_pct']}%)</div></div>
+            <div><div class="metric-title">上证指数</div><div class="metric-value {sh_color}">{sh_str}</div></div>
         </div>
         <div class="progress-bg" style="margin-top: 15px;"><div class="progress-bar" style="width: {sentiment['temp']}%; background: linear-gradient(90deg, #00e676, #4facfe, #ff4b4b);"></div></div>
     </div>
     """, unsafe_allow_html=True)
-else:
-    st.warning("大盘情绪数据获取失败。")
 
-if df_flow.empty:
-    st.error("🚨 行业资金流接口全部失效。")
-else:
-    if current_source == "em": st.success("✅ 数据源：【东方财富】 (闭环)")
-    else: st.warning("⚠️ 数据源：【同花顺】 (闭环)")
+# ================= 标签页 (确保永远显示) =================
+tab1, tab2 = st.tabs(["🎯 行业雷达与选股", "📊 个股K线透视"])
 
-    rename_map = {"名称": "板块名称", "今日涨跌幅": "涨跌幅", "主力净流入-净额": "主力净流入", "主力净流入最大股": "领涨股"} if current_source == "em" else {"行业": "板块名称", "行业-涨跌幅": "涨跌幅", "净额": "主力净流入", "领涨股": "领涨股"}
-    df_sector = df_flow.rename(columns=rename_map)
-    if "主力净流入" in df_sector.columns: df_sector["主力净流入"] = pd.to_numeric(df_sector["主力净流入"], errors="coerce")
-    df_sector = df_sector.sort_values("主力净流入", ascending=False).head(20)
+with tab1:
+    if df_flow.empty:
+        st.markdown("<div class='data-card' style='border-left: 3px solid #ff4b4b;'><span style='color:#ff4b4b;'>⚠️ 行业资金流接口暂时失效（限流或维护），请稍后刷新或重启。</span></div>", unsafe_allow_html=True)
+    else:
+        if current_source == "em": st.caption("当前数据源：东方财富 (绝对闭环)")
+        else: st.caption("当前数据源：同花顺 (绝对闭环)")
 
-    tab1, tab2 = st.tabs(["🎯 行业雷达与选股", "📊 个股K线透视"])
+        rename_map = {"名称": "板块名称", "今日涨跌幅": "涨跌幅", "主力净流入-净额": "主力净流入", "主力净流入最大股": "领涨股"} if current_source == "em" else {"行业": "板块名称", "行业-涨跌幅": "涨跌幅", "净额": "主力净流入", "领涨股": "领涨股"}
+        df_sector = df_flow.rename(columns=rename_map)
+        if "主力净流入" in df_sector.columns: df_sector["主力净流入"] = pd.to_numeric(df_sector["主力净流入"], errors="coerce")
+        df_sector = df_sector.sort_values("主力净流入", ascending=False).head(20)
 
-    with tab1:
-        st.markdown("<div class='metric-title'>🔥 行业资金流排名 Top 10</div>", unsafe_allow_html=True)
-        st.dataframe(df_sector[["板块名称", "涨跌幅", "主力净流入", "领涨股"]].head(10), use_container_width=True, hide_index=True)
+        st.markdown("<div class='metric-title' style='margin-top:10px;'>🔥 行业资金流排名 Top 10</div>", unsafe_allow_html=True)
+        
+        # 行业暗黑卡片
+        for i, (_, row) in enumerate(df_sector.head(10).iterrows()):
+            color = "text-red" if row['涨跌幅'] > 0 else "text-green"
+            st.markdown(f"""
+            <div class="data-card" style="border-left: 3px solid #4facfe; padding: 10px;">
+                <div class="data-header">
+                    <div><span class="data-name" style="font-size:15px;">{row['板块名称']}</span><span class="data-tag">领涨: {row['领涨股']}</span></div>
+                    <div class="data-pct {color}" style="font-size:15px;">{row['涨跌幅']}%</div>
+                </div>
+                <div class="data-detail"><span>主力净流入</span><span class="text-blue">{row['主力净流入']} 亿</span></div>
+            </div>
+            """, unsafe_allow_html=True)
+        
         st.divider()
         selected_sector = st.selectbox("👇 点击下拉框，选择热点行业进行选股", df_sector["板块名称"].tolist())
         
@@ -160,10 +182,11 @@ else:
                 df_spot = get_realtime_spot_em()
                 
                 if not codes or df_spot.empty:
-                    st.info("未能获取该板块成分股或行情。")
+                    st.markdown("<div class='data-card'><span style='color:#8b98a9;'>未能获取该板块成分股或行情，可能受限于免费接口延迟。</span></div>", unsafe_allow_html=True)
                 else:
                     df_match = df_spot[df_spot["代码"].isin(codes)].copy()
-                    if df_match.empty: st.info("代码匹配为空。")
+                    if df_match.empty: 
+                        st.markdown("<div class='data-card'><span style='color:#8b98a9;'>代码匹配为空。</span></div>", unsafe_allow_html=True)
                     else:
                         mask = pd.Series(True, index=df_match.index)
                         if "量比" in df_match.columns: mask &= pd.to_numeric(df_match["量比"], errors="coerce") > 1.5
@@ -174,19 +197,20 @@ else:
                         mask &= ~df_match["名称"].str.contains("ST", na=False)
                         
                         targets = df_match[mask].sort_values("量比", ascending=False).head(10)
-                        if targets.empty: st.info(f"【{selected_sector}】暂无符合放量启动条件的个股。")
+                        if targets.empty: 
+                            st.markdown(f"<div class='data-card'><span style='color:#8b98a9;'>【{selected_sector}】暂无符合放量启动条件的个股。</span></div>", unsafe_allow_html=True)
                         else:
                             st.session_state["targets"] = targets
                             for i, (_, row) in enumerate(targets.iterrows()):
                                 color = "text-red" if row["涨跌幅"] > 0 else "text-green"
                                 bar_width = min(float(row["量比"]) / 5.0 * 100, 100)
                                 st.markdown(f"""
-                                <div class="stock-card">
-                                    <div class="stock-header">
-                                        <div><span class="stock-name">{row['名称']}</span><span class="stock-tag">{row['代码']}</span><span class="stock-tag" style="color:#4facfe;">{selected_sector}</span></div>
-                                        <div class="stock-pct {color}">+{row['涨跌幅']}%</div>
+                                <div class="data-card">
+                                    <div class="data-header">
+                                        <div><span class="data-name">{row['名称']}</span><span class="data-tag">{row['代码']}</span><span class="data-tag" style="color:#4facfe;">{selected_sector}</span></div>
+                                        <div class="data-pct {color}">+{row['涨跌幅']}%</div>
                                     </div>
-                                    <div class="stock-detail">
+                                    <div class="data-detail">
                                         <span>量比 <strong style="color:#4facfe;">{row['量比']}</strong></span>
                                         <span>换手 <strong style="color:#4facfe;">{row['换手率']}%</strong></span>
                                     </div>
@@ -194,14 +218,14 @@ else:
                                 </div>
                                 """, unsafe_allow_html=True)
 
-    with tab2:
-        if "targets" in st.session_state and not st.session_state["targets"].empty:
-            targets = st.session_state["targets"]
-            selected_name = st.selectbox("选择个股查看K线", targets["名称"].tolist())
-            selected_row = targets[targets["名称"] == selected_name].iloc[0]
-            with st.spinner("加载图表..."):
-                df_hist = get_stock_hist(selected_row["代码"])
-                fig = plot_dark_kline(df_hist, f"{selected_name} K线图")
-                if fig: st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.info("请先在【行业雷达与选股】中筛选出个股。")
+with tab2:
+    if "targets" in st.session_state and not st.session_state["targets"].empty:
+        targets = st.session_state["targets"]
+        selected_name = st.selectbox("选择个股查看K线", targets["名称"].tolist())
+        selected_row = targets[targets["名称"] == selected_name].iloc[0]
+        with st.spinner("加载图表..."):
+            df_hist = get_stock_hist(selected_row["代码"])
+            fig = plot_dark_kline(df_hist, f"{selected_name} K线图")
+            if fig: st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.markdown("<div class='data-card'><span style='color:#8b98a9;'>请先在【行业雷达与选股】中筛选出个股。</span></div>", unsafe_allow_html=True)
