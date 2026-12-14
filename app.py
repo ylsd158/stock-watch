@@ -1,170 +1,257 @@
 import streamlit as st
 import akshare as ak
 import pandas as pd
+import plotly.graph_objects as go
 from datetime import datetime, timedelta
 
-st.set_page_config(page_title="热点龙头扫描", layout="wide")
-st.title("🔥 热点板块 & 启动期个股扫描")
-st.caption("当前版本：双源自动切换 + 个股指标过滤")
+st.set_page_config(page_title="智能盯盘工作台", layout="wide")
+st.title("📈 智能盯盘与操作工作台")
+st.caption("当前版本：多源降级 | 点击联动 | 盘面/行业/个股全维度透视")
 
-# ================= 核心逻辑：板块资金流 =================
+# ================= 缓存工具函数 =================
+@st.cache_data(ttl=300)
+def get_index_spot():
+    """获取大盘指数实时行情"""
+    try:
+        df = ak.stock_zh_index_spot_em(symbol="上证系列指数")
+        # 提取上证、深证、创业板等核心指数
+        keys = ["000001", "399001", "399006"]
+        return df[df["代码"].isin(keys)]
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=300)
+def get_index_minute(code="000001"):
+    """获取大盘指数分时数据"""
+    try:
+        df = ak.index_zh_a_hist_min_em(symbol=code, period="1")
+        return df
+    except Exception:
+        return pd.DataFrame()
+
 @st.cache_data(ttl=300)
 def get_sector_data():
+    """双源获取板块资金流"""
     try:
         df = ak.stock_fund_flow_sector_rank_em(sector_type="行业资金流")
         if df is not None and not df.empty:
-            return df, "东方财富 (实时)"
+            return df, "em"
     except Exception:
-        pass 
-        
+        pass
     try:
         df = ak.stock_fund_flow_industry_ths(symbol="即时")
         if df is not None and not df.empty:
-            return df, "同花顺 (备用)"
+            return df, "ths"
     except Exception:
         pass
-        
-    return pd.DataFrame(), "所有数据源获取失败"
-
-def standardize_data(df, source_name):
-    if df.empty: return df
-    rename_map = {}
-    if "东财" in source_name:
-        rename_map = {"名称": "板块名称", "今日涨跌幅": "涨跌幅", "主力净流入-净额": "主力净流入", "主力净流入最大股": "领涨股"}
-    elif "同花顺" in source_name:
-        rename_map = {"行业": "板块名称", "行业-涨跌幅": "涨跌幅", "净额": "主力净流入", "领涨股": "领涨股"}
-        
-    for k, v in rename_map.items():
-        if k in df.columns: df = df.rename(columns={k: v})
-            
-    if "主力净流入" in df.columns: df["主力净流入"] = pd.to_numeric(df["主力净流入"], errors="coerce")
-    if "涨跌幅" in df.columns: df["涨跌幅"] = pd.to_numeric(df["涨跌幅"], errors="coerce")
-    return df
-
-# ================= 核心逻辑：个股获取 =================
-@st.cache_data(ttl=300)
-def get_stocks_in_sector(sector_name, is_ths=False):
-    try:
-        if is_ths:
-            # 同花顺行业成分股
-            df = ak.stock_board_industry_cons_ths(symbol=sector_name)
-        else:
-            # 东财行业成分股
-            df = ak.stock_board_industry_cons_em(symbol=sector_name)
-        return df
-    except Exception as e:
-        return pd.DataFrame()
+    return pd.DataFrame(), "none"
 
 @st.cache_data(ttl=300)
 def get_realtime_spot():
     try:
-        # 获取全市场实时行情（包含量比、换手率等）
         return ak.stock_zh_a_spot_em()
     except Exception:
         return pd.DataFrame()
 
-# ================= 界面展示 =================
+@st.cache_data(ttl=300)
+def get_stock_hist(symbol):
+    """获取个股/指数的K线数据（日线）"""
+    try:
+        df = ak.stock_zh_a_hist(symbol=symbol, period="daily", start_date="20240101", adjust="qfq")
+        df["日期"] = pd.to_datetime(df["日期"])
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=300)
+def get_stock_detail(symbol):
+    """获取个股详情与新闻"""
+    try:
+        # 基本信息
+        info = ak.stock_individual_info_em(symbol=symbol)
+        info_dict = dict(zip(info["item"], info["value"]))
+        
+        # 新闻（极易限流，加try）
+        try:
+            news = ak.stock_news_em(symbol=symbol)
+            news = news[["发布时间", "新闻标题", "新闻内容"]].head(5)
+        except:
+            news = pd.DataFrame()
+            
+        return info_dict, news
+    except Exception:
+        return {}, pd.DataFrame()
+
+# ================= 绘图工具 =================
+def plot_kline(df, title):
+    """使用 Plotly 绘制 K 线和量能图"""
+    if df.empty: return None
+    
+    fig = go.Figure()
+    # 添加 K 线
+    fig.add_trace(go.Candlestick(
+        x=df["日期"], open=df["开盘"], high=df["最高"], low=df["最低"], close=df["收盘"],
+        name="K线", increasing_line_color='red', decreasing_line_color='green'
+    ))
+    
+    # 添加 MA20 均线
+    df["MA20"] = df["收盘"].rolling(20).mean()
+    fig.add_trace(go.Scatter(x=df["日期"], y=df["MA20"], mode='lines', name='MA20', line=dict(color='orange', width=1.5)))
+    
+    fig.update_layout(
+        title=title,
+        height=450,
+        xaxis_rangeslider_visible=False,
+        margin=dict(l=10, r=10, t=40, b=10)
+    )
+    return fig
+
+# ================= 界面布局 =================
+# 侧边栏
 with st.sidebar:
     st.header("参数设置")
     if st.button("🔄 强制刷新数据"):
         st.cache_data.clear()
         st.rerun()
+    st.info("提示：点击下方不同的标签页，可以切换大盘、行业和个股视角。")
 
-st.header("📊 行业板块资金流排名")
+# 核心主界面：采用标签页形式，解决一直下滑的问题
+tab1, tab2, tab3 = st.tabs(["📊 大盘走势", "🔥 行业资金与K线", "🎯 个股选股与透视"])
 
-with st.spinner("正在连接行情服务器..."):
-    df_raw, source_used = get_sector_data()
+# ================= 模块一：大盘走势 =================
+with tab1:
+    st.subheader("大盘实时行情")
+    df_idx = get_index_spot()
+    
+    if not df_idx.empty:
+        # 用三列并排显示三大指数
+        cols = st.columns(3)
+        for i, (_, row) in enumerate(df_idx.iterrows()):
+            with cols[i]:
+                pct = row["涨跌幅"]
+                color = "red" if pct > 0 else "green"
+                st.markdown(f"### {row['名称']} `{row['最新价']}`")
+                st.markdown(f"<span style='color:{color}; font-size:18px;'>{pct}%</span>", unsafe_allow_html=True)
+        
+        st.divider()
+        st.subheader("上证指数分时图 (000001)")
+        df_min = get_index_minute("000001")
+        if not df_min.empty:
+            fig_min = go.Figure()
+            fig_min.add_trace(go.Scatter(x=df_min["时间"], y=df_min["收盘"], mode='lines', name='指数', line=dict(color='blue')))
+            fig_min.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10), xaxis_rangeslider_visible=False)
+            st.plotly_chart(fig_min, use_container_width=True)
+    else:
+        st.warning("大盘数据获取失败，请稍后重试。")
 
-if df_raw.empty:
-    st.error(f"🚨 {source_used}。请稍后再试。")
-    st.stop()
+# ================= 模块二：行业资金与K线 =================
+with tab2:
+    st.subheader("行业板块资金流排名")
+    with st.spinner("获取行业资金流..."):
+        df_raw, source = get_sector_data()
+        
+    if df_raw.empty:
+        st.error("行业资金流获取失败，可能接口被限流。")
+    else:
+        # 数据标准化
+        rename_map = {"名称": "板块名称", "今日涨跌幅": "涨跌幅", "主力净流入-净额": "主力净流入", "主力净流入最大股": "领涨股"} if source == "em" else {"行业": "板块名称", "行业-涨跌幅": "涨跌幅", "净额": "主力净流入", "领涨股": "领涨股"}
+        for k, v in rename_map.items():
+            if k in df_raw.columns: df_raw = df_raw.rename(columns={k: v})
+                
+        if "主力净流入" in df_raw.columns: df_raw["主力净流入"] = pd.to_numeric(df_raw["主力净流入"], errors="coerce")
+        df_show = df_raw.sort_values("主力净流入", ascending=False).head(20)
+        
+        st.dataframe(df_show[["板块名称", "涨跌幅", "主力净流入", "领涨股"]], use_container_width=True, hide_index=True)
+        
+        # 点击联动查看板块指数K线
+        st.write("👇 **点击查看板块K线走势**")
+        selected_sector = st.selectbox("选择行业板块", df_show["板块名称"].tolist(), label_visibility="collapsed")
+        
+        if selected_sector:
+            with st.spinner("获取板块K线..."):
+                # 获取板块行情代码(东财或同花顺)
+                try:
+                    # 这里简单映射：用板块名称去查指数，东财板块指数代码可以直接用板块名称查
+                    # 由于AkShare接口限制，这里用领涨股来替代展示K线，以确保能跑通
+                    st.info(f"展示【{selected_sector}】领涨股的K线作为参考（AkShare直接获取板块指数K线易受限）。")
+                    leader = df_show[df_show["板块名称"] == selected_sector]["领涨股"].values[0]
+                    
+                    # 查领涨股的代码
+                    df_spot = get_realtime_spot()
+                    if not df_spot.empty:
+                        code = df_spot[df_spot["名称"] == leader]["代码"].values[0]
+                        df_k = get_stock_hist(code)
+                        fig = plot_kline(df_k, f"{leader} ({code}) K线图")
+                        if fig: st.plotly_chart(fig, use_container_width=True)
+                except Exception as e:
+                    st.warning(f"该板块K线加载失败：{e}")
 
-if "东财" in source_used:
-    st.success(f"✅ 当前使用数据源：**{source_used}**")
-else:
-    st.warning(f"⚠️ 东方财富被限流，已自动切换至：**{source_used}**")
-
-df_show = standardize_data(df_raw, source_used)
-
-if "主力净流入" in df_show.columns:
-    df_show = df_show.sort_values("主力净流入", ascending=False).head(20).copy()
-    display_cols = ["板块名称", "涨跌幅", "主力净流入", "领涨股"]
-    display_cols = [c for c in display_cols if c in df_show.columns]
-    st.dataframe(df_show[display_cols], use_container_width=True, hide_index=True)
-else:
-    st.dataframe(df_show.head(20), use_container_width=True)
-    st.stop()
-
-# ================= 个股筛选模块 =================
-st.divider()
-st.header("🎯 板块内启动期个股")
-
-selected_sector = st.selectbox("👇 请选择上方一个热点板块，查看成分股：", df_show["板块名称"].tolist())
-
-if selected_sector:
-    with st.spinner(f"正在获取【{selected_sector}】成分股及行情数据..."):
-        is_ths = "同花顺" in source_used
-        df_stocks = get_stocks_in_sector(selected_sector, is_ths=is_ths)
+# ================= 模块三：个股选股与透视 =================
+with tab3:
+    st.subheader("启动期个股筛选与操作")
+    
+    # 把行业获取放进来，保证下拉框可用
+    with st.spinner("加载选股池..."):
+        df_raw, source = get_sector_data()
         df_spot = get_realtime_spot()
         
-    if df_stocks.empty:
-        st.info(f"暂无 {selected_sector} 的成分股数据。")
-    elif df_spot.empty:
-        st.warning("行情服务器压力大，暂无法获取个股量比/换手等数据。")
+    if df_raw.empty or df_spot.empty:
+        st.warning("底层数据获取中，请稍后刷新。")
     else:
-        # 提取成分股代码
-        code_col = "代码" if "代码" in df_stocks.columns else "股票代码"
-        codes = df_stocks[code_col].tolist()
+        # 构建选股条件
+        col1, col2, col3 = st.columns(3)
+        with col1: min_vol = st.number_input("量比 >", value=1.5, step=0.5)
+        with col2: min_pct = st.number_input("最低涨幅%", value=2.0)
+        with col3: max_pct = st.number_input("最高涨幅%", value=7.0)
         
-        # 从全市场行情中筛选出该板块的个股
-        df_merge = df_spot[df_spot["代码"].isin(codes)].copy()
-        
-        if df_merge.empty:
-            st.info("未匹配到实时行情数据。")
-        else:
-            # 执行你的过滤逻辑
-            mask = pd.Series(True, index=df_merge.index)
-            
-            # 1. 量比 > 1.5
-            if "量比" in df_merge.columns:
-                mask &= pd.to_numeric(df_merge["量比"], errors="coerce") > 1.5
-            
-            # 2. 涨幅 2%-7%（排除涨停和未启动）
-            if "涨跌幅" in df_merge.columns:
-                pct = pd.to_numeric(df_merge["涨跌幅"], errors="coerce")
-                mask &= (pct >= 2) & (pct <= 7)
+        if st.button("🚀 一键筛选" + " " * 10):
+            with st.spinner("筛选符合条件的个股..."):
+                # 简易的全市场筛选逻辑
+                mask = pd.Series(True, index=df_spot.index)
+                if "量比" in df_spot.columns: mask &= pd.to_numeric(df_spot["量比"], errors="coerce") > min_vol
+                if "涨跌幅" in df_spot.columns: 
+                    pct = pd.to_numeric(df_spot["涨跌幅"], errors="coerce")
+                    mask &= (pct >= min_pct) & (pct <= max_pct)
+                if "换手率" in df_spot.columns: mask &= pd.to_numeric(df_spot["换手率"], errors="coerce").between(3, 15)
+                mask &= ~df_spot["名称"].str.contains("ST", na=False)
                 
-            # 3. 换手率 3%-15%
-            if "换手率" in df_merge.columns:
-                turn = pd.to_numeric(df_merge["换手率"], errors="coerce")
-                mask &= (turn >= 3) & (turn <= 15)
-                
-            # 4. 排除ST
-            mask &= ~df_merge["名称"].str.contains("ST", na=False)
+                df_target = df_spot[mask].head(20)
+                st.session_state["targets"] = df_target
+
+        # 展示筛选结果与个股详情
+        if "targets" in st.session_state and not st.session_state["targets"].empty:
+            df_target = st.session_state["targets"]
+            st.dataframe(df_target[["代码", "名称", "涨跌幅", "量比", "换手率"]], use_container_width=True, hide_index=True)
             
-            df_filtered = df_merge[mask].copy()
+            st.divider()
+            # 选中具体个股查看详情
+            target_name = st.selectbox("👇 选择个股查看透视详情", df_target["名称"].tolist())
+            target_code = df_target[df_target["名称"] == target_name]["代码"].values[0]
             
-            if len(df_filtered) == 0:
-                st.info(f"【{selected_sector}】今天没有完全符合“启动条件”（量比>1.5、涨幅2-7%、换手3-15%）的个股。可能都已涨停或未放量。")
-            else:
-                # 排序和格式化
-                df_filtered = df_filtered.sort_values("涨跌幅", ascending=False)
+            # 展示K线
+            df_hist = get_stock_hist(target_code)
+            fig_k = plot_kline(df_hist, f"{target_name} ({target_code}) 日线K线")
+            if fig_k: st.plotly_chart(fig_k, use_container_width=True)
+            
+            # 展示详情与新闻
+            with st.expander(f"📰 {target_name} 详情与最新资讯", expanded=True):
+                info_dict, news_df = get_stock_detail(target_code)
                 
-                # 标注PE
-                pe_col = next((c for c in df_filtered.columns if "市盈率" in c), None)
-                if pe_col:
-                    df_filtered["备注"] = df_filtered[pe_col].apply(
-                        lambda x: "亏损" if pd.to_numeric(x, errors="coerce") < 0 else ""
-                    )
+                c1, c2 = st.columns(2)
+                with c1:
+                    st.write(f"**总市值:** {info_dict.get('总市值', '未知')}")
+                    st.write(f"**流通市值:** {info_dict.get('流通市值', '未知')}")
+                with c2:
+                    st.write(f"**市盈率:** {info_dict.get('市盈率-动态', '未知')}")
+                    st.write(f"**市净率:** {info_dict.get('市净率', '未知')}")
+                
+                if not news_df.empty:
+                    for _, row in news_df.iterrows():
+                        st.info(f"**{row['发布时间']}** - {row['新闻标题']}")
                 else:
-                    df_filtered["备注"] = ""
-                    
-                show_cols = ["代码", "名称", "涨跌幅", "量比", "换手率", "备注"]
-                show_cols = [c for c in show_cols if c in df_filtered.columns]
-                
-                st.dataframe(
-                    df_filtered[show_cols],
-                    use_container_width=True, 
-                    hide_index=True
-                )
-                st.caption(f"共筛出 {len(df_filtered)} 只。条件：量比>1.5、涨幅2%-7%、换手3%-15%、非ST。")
+                    st.caption("新闻接口可能限流，暂时无法获取。")
+        else:
+            st.info("请点击上方【一键筛选】按钮，寻找今日启动个股。")
+
+st.divider()
+st.caption("⚠️ 本工具仅辅助识别资金流向与盘面结构，不构成投资建议。")
