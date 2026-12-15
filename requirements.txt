@@ -1,5 +1,7 @@
 streamlit
 akshare
 pandas
-requests
+numpy
 plotly
+requests
+py-mini-racer
